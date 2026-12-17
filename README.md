@@ -90,6 +90,14 @@ pip install odse
 npx -y @asobacloud/odse-mcp
 ```
 
+Or test interactively in your browser with the MCP Inspector:
+
+```bash
+ODSE_WORKSPACE=./tests/fixtures npx @modelcontextprotocol/inspector npx -y @asobacloud/odse-mcp
+```
+
+See [docs/TUTORIAL.md](docs/TUTORIAL.md) for step-by-step telemetry ingestion workflows (auto-detection, KPI normalization, validation errors, and sample agent prompts).
+
 ## Tools
 
 | Tool | Runtime | What it does |
