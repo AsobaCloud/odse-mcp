@@ -31,5 +31,11 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Runner & Contract Tests
+        run: node --test tests/runner.test.mjs
+
+      - name: Python Behavioral Tests
+        run: python3 -m unittest discover -s tests -p '*_behavioral.py' -v
+
       - name: E2E (real MCP Client)
         run: npm test

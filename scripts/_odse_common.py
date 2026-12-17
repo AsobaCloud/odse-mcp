@@ -63,11 +63,14 @@ def extract_payload_fields(text: str) -> set[str]:
         if data is not None:
             return _json_fields(data)
 
-    # CSV: use header row
-    first_line = text.splitlines()[0]
-    if "," in first_line or "\t" in first_line:
-        delim = "\t" if "\t" in first_line and first_line.count("\t") >= first_line.count(",") else ","
-        return {c.strip().strip('"').strip("'") for c in first_line.split(delim) if c.strip()}
+    # CSV/TSV: scan first non-empty lines (skipping comment/metadata banners) for header row
+    for line in text.splitlines()[:20]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "," in line or "\t" in line:
+            delim = "\t" if "\t" in line and line.count("\t") >= line.count(",") else ","
+            return {c.strip().strip('"').strip("'") for c in line.split(delim) if c.strip()}
 
     return set()
 
@@ -135,10 +138,6 @@ def detect_oem(fields: set[str], supported: List[str]) -> List[str]:
         for token in tokens:
             if token in field_exact or token.lower() in field_lower:
                 score += 1
-            else:
-                # substring match for compound headers
-                if any(token.lower() in f.lower() for f in fields):
-                    score += 1
         if score > 0:
             # Prefer the key as it appears in supported list
             key = oem if oem in supported else next(

@@ -45,12 +45,11 @@ export async function runTool(
   }
 
   const cmd = config.execution.runtime
-  const timeoutMs = Math.min(
-    (typeof input.timeout === 'number' ? input.timeout : null) ??
-      config.execution.default_timeout ??
-      120_000,
-    config.execution.max_timeout ?? 600_000
-  )
+  const requestedTimeout =
+    typeof input.timeout === 'number' && Number.isFinite(input.timeout) && input.timeout > 0
+      ? input.timeout
+      : (config.execution.default_timeout ?? 120_000)
+  const timeoutMs = Math.min(requestedTimeout, config.execution.max_timeout ?? 600_000)
 
   return new Promise(resolve => {
     const child = spawn(cmd, [scriptPath, ...spawnArgs], {
@@ -62,9 +61,15 @@ export async function runTool(
     let stdout = ''
     let stderr = ''
     let timedOut = false
+    let outputTruncated = false
 
     child.stdout.on('data', (d: Buffer) => {
-      if (stdout.length < OUTPUT_CAP) stdout += d.toString('utf8')
+      if (stdout.length < OUTPUT_CAP) {
+        stdout += d.toString('utf8')
+        if (stdout.length >= OUTPUT_CAP) outputTruncated = true
+      } else {
+        outputTruncated = true
+      }
     })
     child.stderr.on('data', (d: Buffer) => {
       if (stderr.length < OUTPUT_CAP) stderr += d.toString('utf8')
@@ -81,6 +86,14 @@ export async function runTool(
       if (timedOut) {
         resolve({
           content: `Operation timed out after ${timeoutMs}ms`,
+          is_error: true,
+        })
+        return
+      }
+
+      if (outputTruncated) {
+        resolve({
+          content: `${config.name} output exceeded ${OUTPUT_CAP} byte limit`,
           is_error: true,
         })
         return

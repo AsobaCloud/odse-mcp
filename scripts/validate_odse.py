@@ -33,8 +33,10 @@ def main() -> None:
         fail("Expected shape is an array of records (JSON array of objects)")
         return
 
+    level = args.level or "schema"
+
     try:
-        batch = validate_batch(data, level=args.level)
+        batch = validate_batch(data, level=level)
     except Exception as e:
         fail(f"Validation failed: {e}", odse_version=version)
         return
@@ -61,7 +63,7 @@ def main() -> None:
             "invalid_count": batch.invalid,
             "errors": errors,
             "summary": batch.summary,
-            "level": args.level,
+            "level": level,
             "odse_version": version,
             "schema": "odse.validate_batch",
         }

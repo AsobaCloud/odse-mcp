@@ -237,6 +237,69 @@ async function runTests() {
     const stillOk = await client.listTools()
     assert.ok(stillOk.tools.length >= 3)
     console.log('   ✓ session still healthy')
+
+    next('ConvertToODSE forwards asset_id and positive timezone')
+    const withTz = await client.callTool({
+      name: 'ConvertToODSE',
+      arguments: {
+        payload: huaweiPayload,
+        source: 'huawei',
+        asset_id: 'inv-e2e-01',
+        timezone: '+02:00',
+      },
+    })
+    assertOk(withTz)
+    assert.ok(parseJson(withTz).count >= 1)
+    console.log('   ✓ asset_id and +02:00 timezone accepted')
+
+    next('ConvertToODSE accepts negative timezone offset (-05:00)')
+    const withNegTz = await client.callTool({
+      name: 'ConvertToODSE',
+      arguments: {
+        payload: huaweiPayload,
+        source: 'huawei',
+        timezone: '-05:00',
+      },
+    })
+    assertOk(withNegTz)
+    assert.ok(parseJson(withNegTz).count >= 1)
+    console.log('   ✓ -05:00 timezone accepted')
+
+    next('ConvertToODSE reports missing payload_file')
+    const missingFile = await client.callTool({
+      name: 'ConvertToODSE',
+      arguments: { payload_file: 'nonexistent.csv', source: 'huawei' },
+    })
+    assertErr(missingFile)
+    assert.match(textOf(missingFile), /not found/i)
+    console.log('   ✓ missing payload_file isError')
+
+    next('ValidateODSERecord rejects malformed JSON and non-dict items')
+    const badJson = await client.callTool({
+      name: 'ValidateODSERecord',
+      arguments: { records: '{bad json' },
+    })
+    assertErr(badJson)
+    assert.match(textOf(badJson), /valid JSON/i)
+
+    const nonDict = await client.callTool({
+      name: 'ValidateODSERecord',
+      arguments: { records: '[123, "abc"]' },
+    })
+    assertErr(nonDict)
+    assert.match(textOf(nonDict), /array of records/i)
+    console.log('   ✓ malformed JSON and non-dict items rejected')
+
+    next('ValidateODSERecord defaults empty level to schema')
+    const emptyLevel = await client.callTool({
+      name: 'ValidateODSERecord',
+      arguments: { records: validRecs, level: '' },
+    })
+    assertOk(emptyLevel)
+    const emptyLevelBody = parseJson(emptyLevel)
+    assert.equal(emptyLevelBody.valid, true)
+    assert.equal(emptyLevelBody.level, 'schema')
+    console.log('   ✓ empty level defaults to schema')
   })
 
   fs.rmSync(workspace, { recursive: true, force: true })
