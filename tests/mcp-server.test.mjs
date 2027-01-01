@@ -79,6 +79,9 @@ async function runTests() {
   fs.copyFileSync(path.join(FIXTURES, 'enphase.json'), path.join(workspace, 'enphase.json'))
   fs.copyFileSync(path.join(FIXTURES, 'huawei_kpi.csv'), path.join(workspace, 'huawei_kpi.csv'))
   fs.copyFileSync(path.join(FIXTURES, 'odse_telemetry_drop.csv'), path.join(workspace, 'odse_telemetry_drop.csv'))
+  fs.copyFileSync(path.join(FIXTURES, 'odse_telemetry_multi_detector.csv'), path.join(workspace, 'odse_telemetry_multi_detector.csv'))
+  fs.copyFileSync(path.join(FIXTURES, 'odse_telemetry_thermal.csv'), path.join(workspace, 'odse_telemetry_thermal.csv'))
+  fs.copyFileSync(path.join(FIXTURES, 'odse_weather_hourly.csv'), path.join(workspace, 'odse_weather_hourly.csv'))
 
   await withClient(workspace, async client => {
     let step = 0
@@ -275,6 +278,106 @@ async function runTests() {
     assertErr(detectMissingFile)
     assert.match(textOf(detectMissingFile), /not found/i)
     console.log('   ✓ missing telemetry file rejected')
+
+    next('DetectAnomalies detects multiple detector types on multi-event fixture')
+    const multi = await client.callTool({
+      name: 'DetectAnomalies',
+      arguments: {
+        payload_file: 'odse_telemetry_multi_detector.csv',
+        rated_capacity_kw: 5.5,
+      },
+    })
+    assertOk(multi)
+    const multiBody = parseJson(multi)
+    const multiTypes = new Set(multiBody.anomalies.map(a => a.detector_type))
+    assert.ok(multiTypes.has('binary_dropout'), `expected binary_dropout, got ${[...multiTypes]}`)
+    assert.ok(multiTypes.has('rolling_cusum'), `expected rolling_cusum, got ${[...multiTypes]}`)
+    console.log(`   ✓ detected ${multiBody.anomalies.length} events across ${[...multiTypes].sort()}`)
+
+    next('DetectAnomalies detects thermal_divergence with inverter temperature column')
+    const thermal = await client.callTool({
+      name: 'DetectAnomalies',
+      arguments: {
+        payload_file: 'odse_telemetry_thermal.csv',
+        rated_capacity_kw: 5.5,
+      },
+    })
+    assertOk(thermal)
+    const thermalBody = parseJson(thermal)
+    const thermalEvents = thermalBody.anomalies.filter(a => a.detector_type === 'thermal_divergence')
+    assert.ok(thermalEvents.length >= 3, `expected >=3 thermal_divergence events, got ${thermalEvents.length}`)
+    assert.equal(thermalEvents[0].severity, 'warning')
+    console.log(`   ✓ ${thermalEvents.length} thermal_divergence events (warning)`)
+
+    next('DetectAnomalies merges weather via backward merge_asof (--weather)')
+    const weather = await client.callTool({
+      name: 'DetectAnomalies',
+      arguments: {
+        payload_file: 'odse_telemetry_drop.csv',
+        rated_capacity_kw: 5.5,
+        weather: 'odse_weather_hourly.csv',
+      },
+    })
+    assertOk(weather)
+    const weatherBody = parseJson(weather)
+    assert.ok(Array.isArray(weatherBody.anomalies))
+    const weatherDropout = weatherBody.anomalies.find(a => a.detector_type === 'binary_dropout')
+    assert.ok(weatherDropout, 'weather merge still surfaces the noon dropout')
+    assert.equal(weatherDropout.severity, 'critical')
+    console.log('   ✓ weather merge_asof applied; binary_dropout still detected')
+
+    next('DetectAnomalies rejects malformed weather file (missing temp column)')
+    // huawei.csv has Time/Active Power/Inverter State -> no timestamp+temp after normalization
+    const badWeather = await client.callTool({
+      name: 'DetectAnomalies',
+      arguments: {
+        payload_file: 'odse_telemetry_drop.csv',
+        rated_capacity_kw: 5.5,
+        weather: 'huawei.csv',
+      },
+    })
+    assertErr(badWeather)
+    assert.match(textOf(badWeather), /temp|weather/i)
+    console.log('   ✓ malformed weather file rejected')
+
+    next('DetectAnomalies forwards detector tuning args to PhysicalHeuristicDetector')
+    const forwarded = await client.callTool({
+      name: 'DetectAnomalies',
+      arguments: {
+        payload_file: 'odse_telemetry_drop.csv',
+        rated_capacity_kw: 5.5,
+        tau_dropout: 0.7,
+        k_sigma: 0.9,
+      },
+    })
+    assertOk(forwarded)
+    const forwardedBody = parseJson(forwarded)
+    const params = forwardedBody.detector_params ?? {}
+    assert.equal(params.tau_dropout, 0.7)
+    assert.equal(params.k_sigma, 0.9)
+    assert.equal(params.rated_capacity_kw, 5.5)
+    console.log('   ✓ detector_params echo reflects forwarded args')
+
+    next('DetectAnomalies accepts inline JSON records (no payload_file)')
+    const inlineCsv = fs.readFileSync(path.join(workspace, 'odse_telemetry_drop.csv'), 'utf8')
+    // Build inline JSON records from the CSV fixture
+    const rows = inlineCsv.trim().split(/\r?\n/).slice(1).map(line => {
+      const [ts, kw, poa, amb] = line.split(',')
+      return { timestamp: ts, kW: Number(kw), poa_irradiance: Number(poa), ambient_temperature_c: Number(amb) }
+    })
+    const inline = await client.callTool({
+      name: 'DetectAnomalies',
+      arguments: {
+        records: JSON.stringify(rows),
+        rated_capacity_kw: 5.5,
+      },
+    })
+    assertOk(inline)
+    const inlineBody = parseJson(inline)
+    const inlineDropout = inlineBody.anomalies.find(a => a.detector_type === 'binary_dropout')
+    assert.ok(inlineDropout, 'inline records produced the expected binary_dropout')
+    assert.equal(inlineDropout.severity, 'critical')
+    console.log('   ✓ inline JSON records handled')
 
     next('Live-fetch args are rejected')
     const live = await client.callTool({

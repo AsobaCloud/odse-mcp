@@ -236,6 +236,141 @@ class TestDetectAnomaliesBehavioral(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("not found", body.get("error", "").lower())
 
+    def test_detect_weather_merge_asof_success(self) -> None:
+        """Given telemetry WITHOUT ambient_temperature_c, --weather merge is the only path to success.
+
+        Canary-verified: with the merge disabled, inject_physical_residuals raises
+        (missing ambient column) and detection exits 1; the test therefore FAILS.
+        """
+        code, body = run_script(
+            "detect_anomalies.py",
+            [
+                "--payload-file",
+                str(FIXTURES_DIR / "odse_telemetry_noambient.csv"),  # no ambient_temperature_c
+                "--rated-capacity-kw",
+                "5.5",
+                "--weather",
+                str(FIXTURES_DIR / "odse_weather_hourly.csv"),
+            ],
+        )
+        self.assertEqual(code, 0, f"Expected exit 0 (weather merge supplies ambient), got {code}: {body}")
+        anomalies = body.get("anomalies")
+        self.assertIsInstance(anomalies, list)
+        dropout = next((a for a in anomalies if a.get("detector_type") == "binary_dropout"), None)
+        self.assertIsNotNone(dropout, f"weather-merged telemetry should surface the noon dropout: {anomalies}")
+        self.assertEqual(dropout["severity"], "critical")
+
+    def test_detect_weather_malformed_file_rejected(self) -> None:
+        """Given a weather file missing required columns, detect_anomalies exits 1."""
+        code, body = run_script(
+            "detect_anomalies.py",
+            [
+                "--payload-file",
+                str(FIXTURES_DIR / "odse_telemetry_drop.csv"),
+                "--rated-capacity-kw",
+                "5.5",
+                "--weather",
+                str(FIXTURES_DIR / "huawei.csv"),  # Time / Active Power(kW) / Inverter State -> no temp
+            ],
+        )
+        self.assertEqual(code, 1)
+        err = body.get("error", "").lower()
+        self.assertTrue("weather" in err or "temp" in err, f"unexpected error: {err}")
+
+    def test_detect_multi_detector_types_on_multi_event_fixture(self) -> None:
+        """Given telemetry with dropout + progressive under-production, >=2 detector types fire."""
+        code, body = run_script(
+            "detect_anomalies.py",
+            [
+                "--payload-file",
+                str(FIXTURES_DIR / "odse_telemetry_multi_detector.csv"),
+                "--rated-capacity-kw",
+                "5.5",
+            ],
+        )
+        self.assertEqual(code, 0, f"Expected exit 0, got {code}: {body}")
+        anomalies = body.get("anomalies")
+        self.assertIsInstance(anomalies, list)
+        types = {a.get("detector_type") for a in anomalies}
+        self.assertIn("binary_dropout", types)
+        self.assertIn("rolling_cusum", types)
+        self.assertGreaterEqual(len(anomalies), 2)
+
+    def test_detect_thermal_divergence_with_inverter_temperature(self) -> None:
+        """Given sustained inverter vs Faiman divergence, thermal_divergence events are reported."""
+        code, body = run_script(
+            "detect_anomalies.py",
+            [
+                "--payload-file",
+                str(FIXTURES_DIR / "odse_telemetry_thermal.csv"),
+                "--rated-capacity-kw",
+                "5.5",
+            ],
+        )
+        self.assertEqual(code, 0, f"Expected exit 0, got {code}: {body}")
+        anomalies = body.get("anomalies")
+        thermal = [a for a in anomalies if a.get("detector_type") == "thermal_divergence"]
+        self.assertGreaterEqual(len(thermal), 3)
+        self.assertEqual(thermal[0]["severity"], "warning")
+
+    def test_detect_forwards_detector_tuning_args(self) -> None:
+        """Given tau_dropout and k_sigma, detector_params echoes the forwarded values."""
+        code, body = run_script(
+            "detect_anomalies.py",
+            [
+                "--payload-file",
+                str(FIXTURES_DIR / "odse_telemetry_drop.csv"),
+                "--rated-capacity-kw",
+                "5.5",
+                "--tau-dropout",
+                "0.7",
+                "--k-sigma",
+                "0.9",
+            ],
+        )
+        self.assertEqual(code, 0, f"Expected exit 0, got {code}: {body}")
+        params = body.get("detector_params")
+        self.assertIsInstance(params, dict)
+        self.assertEqual(params.get("tau_dropout"), 0.7)
+        self.assertEqual(params.get("k_sigma"), 0.9)
+        self.assertEqual(params.get("rated_capacity_kw"), 5.5)
+        # Canary-verified: with the forwarding loop disabled, tau_dropout falls back to
+        # the detector default (0.50) and k_sigma falls back to 0.5 -> this assertion fails.
+        self.assertNotEqual(params.get("tau_dropout"), 0.50)
+        self.assertNotEqual(params.get("k_sigma"), 0.5)
+
+    def test_detect_accepts_inline_json_records(self) -> None:
+        """Given inline JSON records (no file), detect_anomalies detects the noon dropout."""
+        import csv as _csv
+        import json as _json
+
+        with open(FIXTURES_DIR / "odse_telemetry_drop.csv", "r", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        records = [
+            {
+                "timestamp": r["timestamp"],
+                "kW": float(r["kW"]),
+                "poa_irradiance": float(r["poa_irradiance"]),
+                "ambient_temperature_c": float(r["ambient_temperature_c"]),
+            }
+            for r in rows
+        ]
+        code, body = run_script(
+            "detect_anomalies.py",
+            [
+                "--records",
+                _json.dumps(records),
+                "--rated-capacity-kw",
+                "5.5",
+            ],
+        )
+        self.assertEqual(code, 0, f"Expected exit 0, got {code}: {body}")
+        anomalies = body.get("anomalies")
+        self.assertIsInstance(anomalies, list)
+        dropout = next((a for a in anomalies if a.get("detector_type") == "binary_dropout"), None)
+        self.assertIsNotNone(dropout, f"inline records should surface the noon dropout: {anomalies}")
+        self.assertEqual(dropout["severity"], "critical")
+
 
 if __name__ == "__main__":
     unittest.main()
