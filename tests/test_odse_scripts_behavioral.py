@@ -173,5 +173,69 @@ class TestListOEMsContractBehavioral(unittest.TestCase):
         self.assertGreater(len(body["odse_version"]), 0)
 
 
+class TestDetectAnomaliesBehavioral(unittest.TestCase):
+    def test_detect_binary_dropout_on_noon_drop(self) -> None:
+        """Given noon-dropout telemetry, detect_anomalies exits 0 and reports binary_dropout critical."""
+        code, body = run_script(
+            "detect_anomalies.py",
+            [
+                "--payload-file",
+                str(FIXTURES_DIR / "odse_telemetry_drop.csv"),
+                "--rated-capacity-kw",
+                "5.5",
+            ],
+        )
+        self.assertEqual(code, 0, f"Expected exit 0, got {code}: {body}")
+        anomalies = body.get("anomalies")
+        self.assertIsInstance(anomalies, list)
+        self.assertGreaterEqual(len(anomalies), 1)
+        dropout = next((a for a in anomalies if a.get("detector_type") == "binary_dropout"), None)
+        self.assertIsNotNone(dropout, f"expected binary_dropout event in {anomalies}")
+        self.assertEqual(dropout["severity"], "critical")
+        self.assertEqual(body.get("detector"), "PhysicalHeuristicDetector")
+        self.assertIsInstance(body.get("odse_version"), str)
+
+    def test_detect_requires_rated_capacity_kw(self) -> None:
+        """Given missing rated_capacity_kw, detect_anomalies exits 1 with an error."""
+        code, body = run_script(
+            "detect_anomalies.py",
+            [
+                "--payload-file",
+                str(FIXTURES_DIR / "odse_telemetry_drop.csv"),
+            ],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("rated_capacity_kw", body.get("error", "").lower())
+
+    def test_detect_reports_missing_irradiance_column(self) -> None:
+        """Given a file without poa_irradiance, detect_anomalies exits 1 naming the missing column."""
+        code, body = run_script(
+            "detect_anomalies.py",
+            [
+                "--payload-file",
+                str(FIXTURES_DIR / "huawei.csv"),
+                "--rated-capacity-kw",
+                "5.5",
+            ],
+        )
+        self.assertEqual(code, 1)
+        err = body.get("error", "").lower()
+        self.assertIn("poa_irradiance", err)
+
+    def test_detect_rejects_missing_file(self) -> None:
+        """Given a nonexistent payload_file, detect_anomalies exits 1 with not-found."""
+        code, body = run_script(
+            "detect_anomalies.py",
+            [
+                "--payload-file",
+                str(FIXTURES_DIR / "nonexistent.csv"),
+                "--rated-capacity-kw",
+                "5.5",
+            ],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("not found", body.get("error", "").lower())
+
+
 if __name__ == "__main__":
     unittest.main()
