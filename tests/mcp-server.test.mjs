@@ -17,7 +17,7 @@ const ROOT = path.join(__dirname, '..')
 const SERVER = path.join(ROOT, 'dist', 'index.js')
 const FIXTURES = path.join(__dirname, 'fixtures')
 
-const REQUIRED_TOOLS = ['ListSupportedOEMs', 'ConvertToODSE', 'ValidateODSERecord']
+const REQUIRED_TOOLS = ['ListSupportedOEMs', 'ConvertToODSE', 'ValidateODSERecord', 'DetectAnomalies']
 
 function textOf(result) {
   assert.ok(Array.isArray(result.content), 'tool result must include content[]')
@@ -78,6 +78,7 @@ async function runTests() {
   fs.copyFileSync(path.join(FIXTURES, 'huawei.csv'), path.join(workspace, 'huawei.csv'))
   fs.copyFileSync(path.join(FIXTURES, 'enphase.json'), path.join(workspace, 'enphase.json'))
   fs.copyFileSync(path.join(FIXTURES, 'huawei_kpi.csv'), path.join(workspace, 'huawei_kpi.csv'))
+  fs.copyFileSync(path.join(FIXTURES, 'odse_telemetry_drop.csv'), path.join(workspace, 'odse_telemetry_drop.csv'))
 
   await withClient(workspace, async client => {
     let step = 0
@@ -86,11 +87,11 @@ async function runTests() {
       console.log(`${step}. ${label}...`)
     }
 
-    next('listTools returns the three bundled tools')
+    next('listTools returns all bundled tools')
     const listed = await client.listTools()
     const names = listed.tools.map(t => t.name).sort()
     assert.deepEqual(names, [...REQUIRED_TOOLS].sort())
-    console.log('   ✓ ListSupportedOEMs, ConvertToODSE, ValidateODSERecord')
+    console.log('   ✓ ListSupportedOEMs, ConvertToODSE, ValidateODSERecord, DetectAnomalies')
 
     next('ListSupportedOEMs returns OEM keys and odse version')
     const oemsResult = await client.callTool({ name: 'ListSupportedOEMs', arguments: {} })
@@ -220,6 +221,60 @@ async function runTests() {
     assertErr(notArray)
     assert.match(textOf(notArray), /array of records/i)
     console.log('   ✓ non-array isError')
+
+    next('DetectAnomalies detects binary_dropout on noon-drop fixture')
+    const detect = await client.callTool({
+      name: 'DetectAnomalies',
+      arguments: {
+        payload_file: 'odse_telemetry_drop.csv',
+        rated_capacity_kw: 5.5,
+      },
+    })
+    assertOk(detect)
+    const detectBody = parseJson(detect)
+    assert.ok(Array.isArray(detectBody.anomalies), 'anomalies must be an array')
+    assert.ok(detectBody.anomalies.length >= 1, `expected >=1 anomaly, got ${detectBody.anomalies.length}`)
+    const dropout = detectBody.anomalies.find(a => a.detector_type === 'binary_dropout')
+    assert.ok(dropout, 'expected a binary_dropout event')
+    assert.equal(dropout.severity, 'critical')
+    assert.equal(detectBody.detector, 'PhysicalHeuristicDetector')
+    assert.ok(detectBody.odse_version, 'odse_version must be present')
+    console.log(`   ✓ binary_dropout critical at ${dropout.timestamp}`)
+
+    next('DetectAnomalies reports missing rated_capacity_kw')
+    const noCap = await client.callTool({
+      name: 'DetectAnomalies',
+      arguments: {
+        payload_file: 'odse_telemetry_drop.csv',
+      },
+    })
+    assertErr(noCap)
+    assert.match(textOf(noCap), /rated_capacity_kw/i)
+    console.log('   ✓ missing rated_capacity_kw rejected')
+
+    next('DetectAnomalies reports missing required columns')
+    const noIrr = await client.callTool({
+      name: 'DetectAnomalies',
+      arguments: {
+        payload_file: 'huawei.csv',
+        rated_capacity_kw: 5.5,
+      },
+    })
+    assertErr(noIrr)
+    assert.match(textOf(noIrr), /poa_irradiance|irradiance/)
+    console.log('   ✓ missing poa_irradiance column rejected')
+
+    next('DetectAnomalies rejects missing telemetry file')
+    const detectMissingFile = await client.callTool({
+      name: 'DetectAnomalies',
+      arguments: {
+        payload_file: 'nonexistent.csv',
+        rated_capacity_kw: 5.5,
+      },
+    })
+    assertErr(detectMissingFile)
+    assert.match(textOf(detectMissingFile), /not found/i)
+    console.log('   ✓ missing telemetry file rejected')
 
     next('Live-fetch args are rejected')
     const live = await client.callTool({

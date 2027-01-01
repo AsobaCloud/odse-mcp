@@ -1,6 +1,6 @@
 # ODS-E MCP Tutorial: Telemetry Ingestion Workflows
 
-This guide walks through testing `odse-mcp` interactively and running end-to-end telemetry ingestion workflows (`ConvertToODSE` -> `ValidateODSERecord`). All examples below were verified against `odse 0.12.0` and the sample files in [`tests/fixtures/`](../tests/fixtures/).
+This guide walks through testing `odse-mcp` interactively and running end-to-end telemetry workflows: ingestion (`ConvertToODSE` -> `ValidateODSERecord`) and incident triage (`DetectAnomalies`). All examples below were verified against `odse 0.12.0` and the sample files in [`tests/fixtures/`](../tests/fixtures/).
 
 ---
 
@@ -172,6 +172,62 @@ Response:
 
 ---
 
+## 4b. Workflow 4: Incident Triage with `DetectAnomalies`
+
+`DetectAnomalies` is the SEP-053 Level 2 detection layer. Given normalized ODS-E telemetry (a DataFrame with `kW`, `poa_irradiance`, and `ambient_temperature_c`) plus the site's `rated_capacity_kw`, it runs `inject_physical_residuals` then `PhysicalHeuristicDetector` and returns structured anomaly events.
+
+Example — flag the noon dropout in [`odse_telemetry_drop.csv`](../tests/fixtures/odse_telemetry_drop.csv) (a 5.5 kW plant where `kW` collapses to 0.05 while `poa_irradiance` stays ~910 W/m² at 12:00):
+
+```json
+{
+  "name": "DetectAnomalies",
+  "arguments": {
+    "payload_file": "odse_telemetry_drop.csv",
+    "rated_capacity_kw": 5.5
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "anomalies": [
+    {
+      "timestamp": "2024-06-15 12:00:00",
+      "asset_id": "unknown",
+      "detector_type": "binary_dropout",
+      "severity": "critical",
+      "residual_value": -0.9902,
+      "rule_triggered": "power < g_min_dropout AND delta_p_norm < -tau_dropout"
+    }
+  ],
+  "count": 1,
+  "rated_capacity_kw": 5.5,
+  "detector": "PhysicalHeuristicDetector",
+  "odse_version": "0.12.0"
+}
+```
+
+`detector_type` distinguishes the failure mode (`binary_dropout`, `thermal_divergence`, `pr_cusum`), `severity` is the escalation level, and `residual_value` + `rule_triggered` explain the trigger so an agent can route the incident.
+
+**Supplying ambient temperature from a separate weather source:** if your telemetry lacks `ambient_temperature_c`, pass an hourly weather file and `DetectAnomalies` performs a backward `merge_asof` (mirroring `odse detect --weather`) to fill it in:
+
+```json
+{
+  "name": "DetectAnomalies",
+  "arguments": {
+    "payload_file": "site_telemetry.csv",
+    "rated_capacity_kw": 5.5,
+    "weather": "hourly_weather.csv"
+  }
+}
+```
+
+`hourly_weather.csv` must contain `timestamp,temp` columns (hourly or coarser). Tuning knobs (`tau_dropout`, `tau_thermal`, `min_consecutive`, `k_sigma`, `h_threshold`, `g_min_*`, `temp_coeff`) are forwarded to `PhysicalHeuristicDetector`; omit them to use the detector defaults.
+
+---
+
 ## 5. Sample Prompts for AI Agents (Cursor, Claude Code, Codex)
 
 Once `odse-mcp` is configured with `ODSE_WORKSPACE` pointing to your data directory, try prompts like:
@@ -182,3 +238,5 @@ Once `odse-mcp` is configured with `ODSE_WORKSPACE` pointing to your data direct
   > *"Convert `enphase.json` to ODS-E using `ConvertToODSE` and verify the output passes `ValidateODSERecord`."*
 - **Site Ingestion Normalization**:
   > *"Convert `huawei_kpi.csv` as `huawei` with `asset_id` `inv-site-a-01` and timezone `+02:00`, then validate the resulting records."*
+- **Incident Triage**:
+  > *"Run `DetectAnomalies` on `odse_telemetry_drop.csv` with `rated_capacity_kw` `5.5` and report the anomaly events, severity, and the rule that triggered each one."*

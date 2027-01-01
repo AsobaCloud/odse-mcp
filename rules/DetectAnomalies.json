@@ -1,0 +1,87 @@
+{
+  "name": "DetectAnomalies",
+  "description": "Detect anomalies in ODS-E telemetry using odse.detectors.PhysicalHeuristicDetector (binary dropout + thermal divergence + PR CUSUM). Accepts a telemetry CSV/JSON file or inline records. Requires rated_capacity_kw. Optional detector tuning parameters are forwarded to PhysicalHeuristicDetector.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "records": {
+        "type": "string",
+        "description": "Inline telemetry: JSON array of row objects (timestamp, kW, poa_irradiance, ambient_temperature_c, ...) or CSV text."
+      },
+      "payload_file": {
+        "type": "string",
+        "description": "Path to a telemetry file (CSV or JSON). Relative paths resolve against ODSE_WORKSPACE."
+      },
+      "rated_capacity_kw": {
+        "type": "number",
+        "description": "Rated AC capacity in kW. Required — used by inject_physical_residuals and PhysicalHeuristicDetector."
+      },
+      "tau_dropout": {
+        "type": "number",
+        "description": "Binary dropout sensitivity threshold (default 0.5)."
+      },
+      "g_min_dropout": {
+        "type": "number",
+        "description": "Minimum irradiance (W/m2) for dropout detection (default 200.0)."
+      },
+      "tau_thermal": {
+        "type": "number",
+        "description": "Thermal divergence sensitivity threshold (default 15.0)."
+      },
+      "min_consecutive": {
+        "type": "integer",
+        "description": "Minimum consecutive rows for thermal anomaly (default 3)."
+      },
+      "k_sigma": {
+        "type": "number",
+        "description": "CUSUM drift parameter (default 0.5)."
+      },
+      "h_threshold": {
+        "type": "number",
+        "description": "CUSUM decision threshold (default 4.0)."
+      },
+      "g_min_cusum": {
+        "type": "number",
+        "description": "Minimum irradiance (W/m2) for CUSUM detection (default 100.0)."
+      },
+      "temp_coeff": {
+        "type": "number",
+        "description": "Temperature coefficient for expected-power model (default -0.0035)."
+      },
+      "weather": {
+        "type": "string",
+        "description": "Optional path to hourly weather CSV (timestamp,temp). Performs backward merge_asof to supply ambient_temperature_c."
+      },
+      "timezone": {
+        "type": "string",
+        "description": "Optional timezone hint (e.g. +02:00) for timestamp parsing."
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in ms (max 600000)"
+      }
+    },
+    "required": ["rated_capacity_kw"]
+  },
+  "execution": {
+    "runtime": "python3",
+    "script": "scripts/detect_anomalies.py",
+    "args": [
+      "--records", "{{records}}",
+      "--payload-file", "{{payload_file}}",
+      "--rated-capacity-kw", "{{rated_capacity_kw}}",
+      "--tau-dropout", "{{tau_dropout}}",
+      "--g-min-dropout", "{{g_min_dropout}}",
+      "--tau-thermal", "{{tau_thermal}}",
+      "--min-consecutive", "{{min_consecutive}}",
+      "--k-sigma", "{{k_sigma}}",
+      "--h-threshold", "{{h_threshold}}",
+      "--g-min-cusum", "{{g_min_cusum}}",
+      "--temp-coeff", "{{temp_coeff}}",
+      "--weather", "{{weather}}",
+      "--timezone", "{{timezone}}"
+    ],
+    "default_timeout": 180000,
+    "max_timeout": 600000
+  }
+}
