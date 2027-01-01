@@ -105,6 +105,7 @@ See [docs/TUTORIAL.md](docs/TUTORIAL.md) for step-by-step telemetry ingestion wo
 | `ListSupportedOEMs` | `python3` | Returns OEM source keys from the installed `odse` transformer registry, plus `odse.__version__`. |
 | `ConvertToODSE` | `python3` | Calls `odse.transformer.transform` on raw CSV/JSON text or a file. Optional `source`, `asset_id`, `timezone`, `timeout`. If `source` is omitted, OEM is auto-detected from payload **content** only. |
 | `ValidateODSERecord` | `python3` | Calls `odse.validate_batch` on a JSON **array** of records. |
+| `DetectAnomalies` | `python3` | Detects anomalies in ODS-E telemetry via `odse.physics.inject_physical_residuals` + `odse.detectors.PhysicalHeuristicDetector` (binary dropout, thermal divergence, PR CUSUM). Requires `rated_capacity_kw`; optional detector tuning args are forwarded. |
 
 ### ConvertToODSE
 
@@ -165,6 +166,61 @@ Pass `records` as a **JSON string** of an array of objects. Optional `level` is 
 Validation follows **`odse.validate_batch`** package semantics (not a separate JSON Schema checker). Extra properties and numeric bounds behave as the installed `odse` version defines them.
 
 Tool exit code `1` becomes `isError: true` on the MCP result. Unexpected crashes are reported as errors.
+
+### DetectAnomalies
+
+Runs SEP-053 Level 2 anomaly detection: `inject_physical_residuals` enriches telemetry with `t_cell_expected`, `p_expected`, and `delta_p_norm`, then `PhysicalHeuristicDetector` fires `binary_dropout`, thermal-divergence, and PR-CUSUM events.
+
+| Argument | Description |
+|----------|-------------|
+| `records` | Inline telemetry: JSON array of row objects or CSV text |
+| `payload_file` | Path to a telemetry file (CSV/JSON); relative paths resolve against `ODSE_WORKSPACE` |
+| `rated_capacity_kw` | **Required.** Rated AC capacity in kW (used by `inject_physical_residuals` + detector) |
+| `tau_dropout` | Binary-dropout sensitivity threshold (default `0.5`) |
+| `g_min_dropout` | Min irradiance (W/m²) for dropout detection (default `200.0`) |
+| `tau_thermal` | Thermal-divergence sensitivity threshold (default `15.0`) |
+| `min_consecutive` | Min consecutive rows for thermal anomaly (default `3`) |
+| `k_sigma` | CUSUM drift parameter (default `0.5`) |
+| `h_threshold` | CUSUM decision threshold (default `4.0`) |
+| `g_min_cusum` | Min irradiance (W/m²) for CUSUM detection (default `100.0`) |
+| `temp_coeff` | Temperature coefficient for expected-power model (default `-0.0035`) |
+| `weather` | Optional path to hourly weather CSV (`timestamp,temp`); performs a backward `merge_asof` to supply `ambient_temperature_c` |
+| `timezone` | Optional timezone hint (e.g. `+02:00`) for timestamp parsing |
+| `timeout` | Timeout in ms (default `180000`, max `600000`) |
+
+Example (detection on a noon-dropout file):
+
+```json
+{
+  "name": "DetectAnomalies",
+  "arguments": {
+    "payload_file": "odse_telemetry_drop.csv",
+    "rated_capacity_kw": 5.5
+  }
+}
+```
+
+Successful responses are JSON on the tool text channel, for example:
+
+```json
+{
+  "anomalies": [
+    {
+      "timestamp": "2024-06-15 12:00:00",
+      "asset_id": "unknown",
+      "detector_type": "binary_dropout",
+      "severity": "critical",
+      "residual_value": -0.9902,
+      "rule_triggered": "power < g_min_dropout AND delta_p_norm < -tau_dropout"
+    }
+  ],
+  "count": 1,
+  "rated_capacity_kw": 5.5,
+  "detector": "PhysicalHeuristicDetector",
+  "detector_params": { "rated_capacity_kw": 5.5, "temp_coeff": -0.0035 },
+  "odse_version": "0.12.0"
+}
+```
 
 ## Requirements
 
